@@ -7787,7 +7787,17 @@ function aisConnect(force) {
      Au-dela, aisstream ferme la connexion (code 1006) en boucle et plus rien
      n'arrive — y compris pour les bateaux qui tenaient dans la limite. */
   if (filtre && filtre.length > AIS_PLAFOND) filtre = filtre.slice(0, AIS_PLAFOND);
-  if (aisMode === 'mmsi' && !list.length) return;
+  if (aisMode === 'mmsi' && !list.length) {
+    /* Aucun MMSI connu. La cause n'est presque jamais « la flotte est vide » :
+       c'est une lecture du stockage qui a echoue au demarrage, aisInfo restant
+       alors vide. Sortir ici sans rien reprogrammer laissait le serveur muet
+       pour toujours — trois jours, du 28/11 au 01/12, pour une indisponibilite
+       d'une seconde. On relit la liste, puis on retente. */
+    aisLastEvent = 'aucun MMSI connu — relecture de la liste dans 60 s';
+    if (aisTimer) clearTimeout(aisTimer);
+    aisTimer = setTimeout(() => { aisTimer = null; aisRefresh(true).catch(() => {}); }, 60000);
+    return;
+  }
   let ws;
   /* remis a zero AVANT la tentative : sans cela, une connexion qui n'atteint
      jamais l'ouverture serait mesuree avec l'horodatage de la precedente */
@@ -8039,6 +8049,22 @@ async function aisRefresh(reconnect) {
   vapiSchedule();
   if (reconnect) aisConnect();
 }
+
+/* Filet de securite de la liaison AIS.
+   Quoi qu'il arrive dans aisConnect — un chemin de sortie oublie aujourd'hui
+   ou ajoute demain —, une liaison absente sans tentative programmee est
+   relancee. Deux pannes de plusieurs heures sont nees exactement de ca : un
+   reveil perdu le 19/11, une liste vide au demarrage le 28/11. Le filet ne
+   bouscule jamais une pause en cours : il respecte aisProchain, donc il ne
+   peut pas ajouter de tentatives quand le service nous refuse deja. */
+if (AIS_KEY) setInterval(() => {
+  try {
+    if (aisWs || aisTimer) return;        /* liaison en place, ou tentative armee */
+    if (Date.now() < aisProchain) return; /* pause en cours : on la respecte */
+    aisLastEvent = 'relance par le filet de securite (aucune tentative programmee)';
+    aisRefresh(true).catch(() => {});
+  } catch {}
+}, 300000);
 
 /* bascule automatique : au demarrage (differee) puis toutes les heures */
 if (ARCHIVE_ACTIVE) {
